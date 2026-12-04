@@ -202,6 +202,10 @@ jobs:
           grep -qx 'CONFIG_ZRAM_WRITEBACK=y' out/.config
           grep -Fq 'LZ4_FAST_DEC_LOOP' lib/lz4/lz4_decompress.c
 
+          # 5. Droidspaces optional features (Macvlan + CFS Bandwidth CPU limit)
+          grep -qx 'CONFIG_MACVLAN=y' out/.config
+          grep -qx 'CONFIG_CFS_BANDWIDTH=y' out/.config
+
           "$READELF_BIN" -S out/vmlinux > out/artifacts/vmlinux-sections.txt
           "$NM_BIN" out/vmlinux > out/artifacts/vmlinux-nm.txt
           grep -Fq '.BTF' out/artifacts/vmlinux-sections.txt
@@ -222,6 +226,8 @@ jobs:
           grep -Eq '[[:space:]]bpf_sk_lookup_udp$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]bpf_skc_lookup_tcp$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]bpf_sk_release$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]tg_set_cfs_quota$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]macvlan_common_newlink$' out/artifacts/vmlinux-nm.txt
           rm -f out/artifacts/vmlinux-sections.txt out/artifacts/vmlinux-nm.txt
 
           grep -Fq 'BINDER_FREEZE' include/uapi/linux/android/binder.h
