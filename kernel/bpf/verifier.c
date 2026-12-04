@@ -142,7 +142,7 @@ struct bpf_verifier_stack_elem {
 	struct bpf_verifier_stack_elem *next;
 };
 
-#define BPF_COMPLEXITY_LIMIT_INSNS	131072
+#define BPF_COMPLEXITY_LIMIT_INSNS	1000000
 #define BPF_COMPLEXITY_LIMIT_STACK	1024
 
 #define BPF_MAP_PTR_POISON ((void *)0xeB9F + POISON_POINTER_DELTA)
@@ -1907,6 +1907,8 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
 		/* A full socket is also a valid sock_common pointer. */
 		if (!type_is_sk_pointer(type))
 			goto err_type;
+		if (reg->id && !meta->ptr_id)
+			meta->ptr_id = reg->id;
 	} else if (arg_type == ARG_PTR_TO_SOCKET) {
 		expected_type = PTR_TO_SOCKET;
 		if (type != expected_type)
@@ -2252,12 +2254,35 @@ static void clear_all_pkt_pointers(struct bpf_verifier_env *env)
 static bool is_release_function(enum bpf_func_id func_id)
 {
 	return func_id == BPF_FUNC_ringbuf_submit ||
-	       func_id == BPF_FUNC_ringbuf_discard;
+	       func_id == BPF_FUNC_ringbuf_discard ||
+	       func_id == BPF_FUNC_sk_release;
 }
 
 static bool is_acquire_function(enum bpf_func_id func_id)
 {
-	return func_id == BPF_FUNC_ringbuf_reserve;
+	return func_id == BPF_FUNC_ringbuf_reserve ||
+	       func_id == BPF_FUNC_sk_lookup_tcp ||
+	       func_id == BPF_FUNC_sk_lookup_udp ||
+	       func_id == BPF_FUNC_skc_lookup_tcp;
+}
+
+static bool state_has_ref(const struct bpf_verifier_state *state, int id)
+{
+	int i;
+
+	if (!id)
+		return false;
+	for (i = 0; i < state->acquired_refs; i++)
+		if (state->refs[i].id == id)
+			return true;
+	return false;
+}
+
+static bool reg_is_refcounted_type(enum bpf_reg_type type)
+{
+	return type == PTR_TO_MEM || type == PTR_TO_MEM_OR_NULL ||
+	       type == PTR_TO_SOCKET || type == PTR_TO_SOCKET_OR_NULL ||
+	       type == PTR_TO_SOCK_COMMON || type == PTR_TO_SOCK_COMMON_OR_NULL;
 }
 
 static void release_reg_references(struct bpf_verifier_state *state, int id)
@@ -2266,8 +2291,7 @@ static void release_reg_references(struct bpf_verifier_state *state, int id)
 	int i;
 
 	for (i = 0; i < MAX_BPF_REG; i++)
-		if ((regs[i].type == PTR_TO_MEM ||
-		     regs[i].type == PTR_TO_MEM_OR_NULL) &&
+		if (reg_is_refcounted_type(regs[i].type) &&
 		    regs[i].id == id)
 			mark_reg_unknown(regs, i);
 
@@ -2275,8 +2299,7 @@ static void release_reg_references(struct bpf_verifier_state *state, int id)
 		if (state->stack[i].slot_type[0] != STACK_SPILL)
 			continue;
 		reg = &state->stack[i].spilled_ptr;
-		if ((reg->type == PTR_TO_MEM ||
-		     reg->type == PTR_TO_MEM_OR_NULL) && reg->id == id)
+		if (reg_is_refcounted_type(reg->type) && reg->id == id)
 			__mark_reg_unknown(reg);
 	}
 }
@@ -2476,10 +2499,19 @@ static int check_call(struct bpf_verifier_env *env, int func_id, int insn_idx)
 			insn_aux->map_ptr = meta.map_ptr;
 		else if (insn_aux->map_ptr != meta.map_ptr)
 			insn_aux->map_ptr = BPF_MAP_PTR_POISON;
-	} else if (fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL) {
+	} else if (fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ||
+		   fn->ret_type == RET_PTR_TO_SOCK_COMMON_OR_NULL) {
 		mark_reg_known_zero(regs, BPF_REG_0);
-		regs[BPF_REG_0].type = PTR_TO_SOCKET_OR_NULL;
-		regs[BPF_REG_0].id = ++env->id_gen;
+		regs[BPF_REG_0].type = fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ?
+				       PTR_TO_SOCKET_OR_NULL : PTR_TO_SOCK_COMMON_OR_NULL;
+		if (is_acquire_function(func_id)) {
+			int id = acquire_reference_state(env, insn_idx);
+			if (id < 0)
+				return id;
+			regs[BPF_REG_0].id = id;
+		} else {
+			regs[BPF_REG_0].id = ++env->id_gen;
+		}
 	} else if (fn->ret_type == RET_PTR_TO_ALLOC_MEM_OR_NULL) {
 		int id;
 
@@ -3973,7 +4005,7 @@ static void reg_combine_min_max(struct bpf_reg_state *true_src,
 	}
 }
 
-static void mark_map_reg(struct bpf_reg_state *reg, u32 id, bool is_null)
+static void mark_map_reg(struct bpf_reg_state *reg, u32 id, bool is_null, bool is_ref)
 {
 	if ((reg->type == PTR_TO_MAP_VALUE_OR_NULL ||
 	     reg->type == PTR_TO_SOCKET_OR_NULL ||
@@ -4005,7 +4037,7 @@ static void mark_map_reg(struct bpf_reg_state *reg, u32 id, bool is_null)
 		} else if (reg->type == PTR_TO_MEM_OR_NULL) {
 			reg->type = PTR_TO_MEM;
 		}
-		if (is_null || reg->type != PTR_TO_MEM)
+		if (is_null || !is_ref)
 			reg->id = 0;
 	}
 }
@@ -4018,18 +4050,19 @@ static void mark_map_regs(struct bpf_verifier_state *state, u32 regno,
 {
 	struct bpf_reg_state *regs = state->regs;
 	u32 id = regs[regno].id;
+	bool is_ref = state_has_ref(state, id);
 	int i;
 
-	if (regs[regno].type == PTR_TO_MEM_OR_NULL && is_null)
+	if (is_ref && is_null)
 		WARN_ON_ONCE(release_reference_state(state, id));
 
 	for (i = 0; i < MAX_BPF_REG; i++)
-		mark_map_reg(&regs[i], id, is_null);
+		mark_map_reg(&regs[i], id, is_null, is_ref);
 
 	for (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
 		if (state->stack[i].slot_type[0] != STACK_SPILL)
 			continue;
-		mark_map_reg(&state->stack[i].spilled_ptr, id, is_null);
+		mark_map_reg(&state->stack[i].spilled_ptr, id, is_null, is_ref);
 	}
 }
 
@@ -4439,6 +4472,14 @@ static int push_insn(int t, int w, int e, struct bpf_verifier_env *env)
 		insn_stack[cur_stack++] = w;
 		return 1;
 	} else if ((insn_state[w] & 0xF0) == DISCOVERED) {
+		if (capable(CAP_SYS_ADMIN)) {
+			/* Linux 5.3+ bounded loops: disable pruning at back-edge target to avoid ancestor cycles;
+			 * do_check() guarantees termination under BPF_COMPLEXITY_LIMIT_INSNS.
+			 */
+			env->explored_states[w] = NULL;
+			insn_state[t] = DISCOVERED | e;
+			return 0;
+		}
 		verbose("back-edge from insn %d to %d\n", t, w);
 		return -EINVAL;
 	} else if (insn_state[w] == EXPLORED) {

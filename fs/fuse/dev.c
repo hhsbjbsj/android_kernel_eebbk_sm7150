@@ -2277,6 +2277,15 @@ static long fuse_dev_ioctl(struct file *file, unsigned int cmd,
 				fput(old);
 			}
 		}
+	} else if (cmd == FUSE_DEV_IOC_PASSTHROUGH_OPEN) {
+		__u32 oldfd;
+		err = -EFAULT;
+		if (!get_user(oldfd, (__u32 __user *)arg)) {
+			struct fuse_dev *fud = fuse_get_dev(file);
+			err = -EINVAL;
+			if (fud)
+				err = fuse_passthrough_open(fud, oldfd);
+		}
 	}
 	return err;
 }

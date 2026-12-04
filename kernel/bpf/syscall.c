@@ -1832,11 +1832,17 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 	char license[128];
 	bool is_gpl;
 
-	if (CHECK_ATTR(BPF_PROG_LOAD))
+	if (CHECK_ATTR(BPF_PROG_LOAD)) {
+		pr_err("SM7150-BPF-FAIL: CHECK_ATTR type=%d flags=0x%x insns=%u name=%.16s\n",
+		       type, attr->prog_flags, attr->insn_cnt, attr->prog_name);
 		return -EINVAL;
+	}
 
-	if (attr->prog_flags & ~BPF_F_STRICT_ALIGNMENT)
+	if (attr->prog_flags & ~(BPF_F_STRICT_ALIGNMENT | (1U << 1))) {
+		pr_err("SM7150-BPF-FAIL: prog_flags=0x%x type=%d name=%.16s\n",
+		       attr->prog_flags, type, attr->prog_name);
 		return -EINVAL;
+	}
 
 	/* copy eBPF program license from user space */
 	if (strncpy_from_user(license, u64_to_user_ptr(attr->license),
@@ -1909,8 +1915,36 @@ static int bpf_prog_load(union bpf_attr *attr, union bpf_attr __user *uattr)
 
 	/* run eBPF verifier */
 	err = bpf_check(&prog, attr, uattr);
-	if (err < 0)
+	if (err < 0) {
+		pr_err("SM7150-BPF-FAIL: bpf_check err=%d type=%d attach=%d flags=0x%x insns=%u name=%.16s\n",
+		       err, type, attr->expected_attach_type, attr->prog_flags, attr->insn_cnt, attr->prog_name);
+		if (attr->log_buf && attr->log_size > 0) {
+			char *kbuf = kmalloc(2048, GFP_KERNEL);
+			if (kbuf) {
+				long ulen = strnlen_user(u64_to_user_ptr(attr->log_buf), attr->log_size);
+				if (ulen > 1) {
+					size_t len = ulen - 1;
+					size_t off = len > 1800 ? len - 1800 : 0;
+					size_t cp = min_t(size_t, len - off, 1800);
+					if (!copy_from_user(kbuf, u64_to_user_ptr(attr->log_buf) + off, cp)) {
+						char *p = kbuf;
+						char *nl;
+						kbuf[cp] = '\0';
+						while ((nl = strchr(p, '\n')) != NULL) {
+							*nl = '\0';
+							if (*p)
+								pr_err("SM7150-BPF-L: %.220s\n", p);
+							p = nl + 1;
+						}
+						if (*p)
+							pr_err("SM7150-BPF-L: %.220s\n", p);
+					}
+				}
+				kfree(kbuf);
+			}
+		}
 		goto free_used_maps;
+	}
 
 	/* eBPF program is ready to be JITed */
 	prog = bpf_prog_select_runtime(prog, &err);

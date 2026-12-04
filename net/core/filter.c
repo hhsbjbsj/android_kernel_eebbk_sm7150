@@ -56,6 +56,11 @@
 #include <net/sock_reuseport.h>
 #include <net/busy_poll.h>
 #include <net/tcp.h>
+#include <net/udp.h>
+#include <net/net_namespace.h>
+#if IS_BUILTIN(CONFIG_IPV6)
+#include <net/inet6_hashtables.h>
+#endif
 #include <net/bpf_sk_storage.h>
 #include <linux/bpf_trace.h>
 
@@ -1587,6 +1592,151 @@ static const struct bpf_func_proto bpf_sk_fullsock_proto = {
 	.func		= bpf_sk_fullsock,
 	.gpl_only	= false,
 	.ret_type	= RET_PTR_TO_SOCKET_OR_NULL,
+	.arg1_type	= ARG_PTR_TO_SOCK_COMMON,
+};
+
+static inline struct net *bpf_skb_lookup_net(struct sk_buff *skb)
+{
+	if (skb->dev)
+		return dev_net(skb->dev);
+	if (skb->sk)
+		return sock_net(skb->sk);
+	return &init_net;
+}
+
+static struct sock *__bpf_sk_lookup(struct sk_buff *skb,
+				    struct bpf_sock_tuple *tuple, u32 len,
+				    struct net *caller_net, u64 netns_id,
+				    u8 proto, u64 flags, bool fullsock)
+{
+	struct sock *sk = NULL;
+	struct net *net = caller_net;
+	int dif = skb->dev ? skb->dev->ifindex : 0;
+	bool refcounted = false;
+
+	if (unlikely(flags))
+		return NULL;
+	if (netns_id != (u64)-1) {
+		if (netns_id > S32_MAX)
+			return NULL;
+		net = get_net_ns_by_id(caller_net, netns_id);
+		if (!net)
+			return NULL;
+	}
+
+	if (len == sizeof(tuple->ipv4)) {
+		if (proto == IPPROTO_TCP) {
+			sk = __inet_lookup(net, &tcp_hashinfo, NULL, 0,
+					   tuple->ipv4.saddr, tuple->ipv4.sport,
+					   tuple->ipv4.daddr, tuple->ipv4.dport,
+					   dif, 0, &refcounted);
+			if (sk && !refcounted && !refcount_inc_not_zero(&sk->sk_refcnt))
+				sk = NULL;
+		} else if (proto == IPPROTO_UDP) {
+			sk = __udp4_lib_lookup(net, tuple->ipv4.saddr, tuple->ipv4.sport,
+					       tuple->ipv4.daddr, tuple->ipv4.dport,
+					       dif, 0, &udp_table, NULL);
+			if (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+				sk = NULL;
+		}
+#if IS_BUILTIN(CONFIG_IPV6)
+	} else if (len == sizeof(tuple->ipv6)) {
+		const struct in6_addr *src = (const struct in6_addr *)tuple->ipv6.saddr;
+		const struct in6_addr *dst = (const struct in6_addr *)tuple->ipv6.daddr;
+		if (proto == IPPROTO_TCP) {
+			sk = __inet6_lookup(net, &tcp_hashinfo, NULL, 0,
+					    src, tuple->ipv6.sport,
+					    dst, ntohs(tuple->ipv6.dport),
+					    dif, 0, &refcounted);
+			if (sk && !refcounted && !refcount_inc_not_zero(&sk->sk_refcnt))
+				sk = NULL;
+		} else if (proto == IPPROTO_UDP) {
+			sk = __udp6_lib_lookup(net, src, tuple->ipv6.sport,
+					       dst, tuple->ipv6.dport,
+					       dif, 0, &udp_table, NULL);
+			if (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+				sk = NULL;
+		}
+#endif
+	}
+
+	if (netns_id != (u64)-1)
+		put_net(net);
+
+	if (sk && fullsock && !sk_fullsock(sk)) {
+		sock_gen_put(sk);
+		sk = NULL;
+	}
+	return sk;
+}
+
+BPF_CALL_5(bpf_sk_lookup_tcp, struct sk_buff *, skb,
+	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+	return (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+					      netns_id, IPPROTO_TCP, flags, true);
+}
+
+static const struct bpf_func_proto bpf_sk_lookup_tcp_proto = {
+	.func		= bpf_sk_lookup_tcp,
+	.gpl_only	= false,
+	.ret_type	= RET_PTR_TO_SOCKET_OR_NULL,
+	.arg1_type	= ARG_PTR_TO_CTX,
+	.arg2_type	= ARG_PTR_TO_MEM,
+	.arg3_type	= ARG_CONST_SIZE,
+	.arg4_type	= ARG_ANYTHING,
+	.arg5_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_5(bpf_sk_lookup_udp, struct sk_buff *, skb,
+	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+	return (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+					      netns_id, IPPROTO_UDP, flags, true);
+}
+
+static const struct bpf_func_proto bpf_sk_lookup_udp_proto = {
+	.func		= bpf_sk_lookup_udp,
+	.gpl_only	= false,
+	.ret_type	= RET_PTR_TO_SOCKET_OR_NULL,
+	.arg1_type	= ARG_PTR_TO_CTX,
+	.arg2_type	= ARG_PTR_TO_MEM,
+	.arg3_type	= ARG_CONST_SIZE,
+	.arg4_type	= ARG_ANYTHING,
+	.arg5_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_5(bpf_skc_lookup_tcp, struct sk_buff *, skb,
+	   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+	return (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+					      netns_id, IPPROTO_TCP, flags, false);
+}
+
+static const struct bpf_func_proto bpf_skc_lookup_tcp_proto = {
+	.func		= bpf_skc_lookup_tcp,
+	.gpl_only	= false,
+	.ret_type	= RET_PTR_TO_SOCK_COMMON_OR_NULL,
+	.arg1_type	= ARG_PTR_TO_CTX,
+	.arg2_type	= ARG_PTR_TO_MEM,
+	.arg3_type	= ARG_CONST_SIZE,
+	.arg4_type	= ARG_ANYTHING,
+	.arg5_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_1(bpf_sk_release, struct sock *, sk)
+{
+	if (sk) {
+		sock_gen_put(sk);
+		return 0;
+	}
+	return -EINVAL;
+}
+
+static const struct bpf_func_proto bpf_sk_release_proto = {
+	.func		= bpf_sk_release,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
 	.arg1_type	= ARG_PTR_TO_SOCK_COMMON,
 };
 
@@ -3387,6 +3537,10 @@ sock_filter_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	 */
 	case BPF_FUNC_get_current_uid_gid:
 		return &bpf_get_current_uid_gid_proto;
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
+	case BPF_FUNC_get_current_comm:
+		return &bpf_get_current_comm_proto;
 	case BPF_FUNC_get_socket_cookie:
 		return &bpf_get_socket_cookie_sock_proto;
 	case BPF_FUNC_sk_storage_get:
@@ -3405,6 +3559,14 @@ sock_addr_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	 */
 	case BPF_FUNC_get_current_uid_gid:
 		return &bpf_get_current_uid_gid_proto;
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
+	case BPF_FUNC_get_current_comm:
+		return &bpf_get_current_comm_proto;
+	case BPF_FUNC_sk_storage_get:
+		return &bpf_sk_storage_get_proto;
+	case BPF_FUNC_sk_storage_delete:
+		return &bpf_sk_storage_delete_proto;
 	case BPF_FUNC_bind:
 		switch (prog->expected_attach_type) {
 		case BPF_CGROUP_INET4_CONNECT:
@@ -3438,6 +3600,14 @@ sk_filter_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 		return &bpf_sk_storage_delete_proto;
 	case BPF_FUNC_sk_fullsock:
 		return &bpf_sk_fullsock_proto;
+	case BPF_FUNC_sk_lookup_tcp:
+		return &bpf_sk_lookup_tcp_proto;
+	case BPF_FUNC_sk_lookup_udp:
+		return &bpf_sk_lookup_udp_proto;
+	case BPF_FUNC_skc_lookup_tcp:
+		return &bpf_skc_lookup_tcp_proto;
+	case BPF_FUNC_sk_release:
+		return &bpf_sk_release_proto;
 	default:
 		return bpf_base_func_proto(func_id);
 	}
@@ -3455,6 +3625,14 @@ tc_cls_act_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 		return &bpf_sk_storage_delete_proto;
 	case BPF_FUNC_sk_fullsock:
 		return &bpf_sk_fullsock_proto;
+	case BPF_FUNC_sk_lookup_tcp:
+		return &bpf_sk_lookup_tcp_proto;
+	case BPF_FUNC_sk_lookup_udp:
+		return &bpf_sk_lookup_udp_proto;
+	case BPF_FUNC_skc_lookup_tcp:
+		return &bpf_skc_lookup_tcp_proto;
+	case BPF_FUNC_sk_release:
+		return &bpf_sk_release_proto;
 	case BPF_FUNC_skb_load_bytes:
 		return &bpf_skb_load_bytes_proto;
 	case BPF_FUNC_skb_load_bytes_relative:
@@ -3674,6 +3852,7 @@ static bool bpf_skb_is_valid_access(int off, int size, enum bpf_access_type type
 	case bpf_ctx_range(struct __sk_buff, wire_len):
 		return false;
 	case bpf_ctx_range(struct __sk_buff, gso_segs):
+	case bpf_ctx_range(struct __sk_buff, gso_size):
 		if (type != BPF_READ || size != size_default)
 			return false;
 		break;
@@ -4431,6 +4610,27 @@ static u32 bpf_convert_ctx_access(enum bpf_access_type type,
 			BPF_FIELD_SIZEOF(struct skb_shared_info, gso_segs),
 			si->dst_reg, si->dst_reg,
 			bpf_target_off(struct skb_shared_info, gso_segs, 2,
+				       target_size));
+		break;
+
+	case offsetof(struct __sk_buff, gso_size):
+#ifdef NET_SKBUFF_DATA_USES_OFFSET
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+				      BPF_REG_AX, si->src_reg,
+				      offsetof(struct sk_buff, end));
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, head),
+				      si->dst_reg, si->src_reg,
+				      offsetof(struct sk_buff, head));
+		*insn++ = BPF_ALU64_REG(BPF_ADD, si->dst_reg, BPF_REG_AX);
+#else
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+				      si->dst_reg, si->src_reg,
+				      offsetof(struct sk_buff, end));
+#endif
+		*insn++ = BPF_LDX_MEM(
+			BPF_FIELD_SIZEOF(struct skb_shared_info, gso_size),
+			si->dst_reg, si->dst_reg,
+			bpf_target_off(struct skb_shared_info, gso_size, 2,
 				       target_size));
 		break;
 

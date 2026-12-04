@@ -2213,6 +2213,38 @@ error_fput:
  * Implement the event wait interface for the eventpoll file. It is the kernel
  * part of the user space epoll_pwait(2).
  */
+static int ep_parse_timeout64(const void __user *utimeout, int *out_ms)
+{
+	struct {
+		s64 tv_sec;
+		s64 tv_nsec;
+	} kts;
+	s64 ms;
+
+	if (!utimeout) {
+		*out_ms = -1;
+		return 0;
+	}
+	if (copy_from_user(&kts, utimeout, sizeof(kts)))
+		return -EFAULT;
+	if (kts.tv_sec < 0 || kts.tv_nsec < 0 || kts.tv_nsec >= NSEC_PER_SEC)
+		return -EINVAL;
+	if (kts.tv_sec == 0 && kts.tv_nsec == 0) {
+		*out_ms = 0;
+		return 0;
+	}
+	if (kts.tv_sec >= (s64)(INT_MAX / MSEC_PER_SEC)) {
+		*out_ms = INT_MAX;
+		return 0;
+	}
+	ms = kts.tv_sec * MSEC_PER_SEC +
+	     (kts.tv_nsec + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
+	if (ms > INT_MAX)
+		ms = INT_MAX;
+	*out_ms = (int)ms;
+	return 0;
+}
+
 SYSCALL_DEFINE6(epoll_pwait, int, epfd, struct epoll_event __user *, events,
 		int, maxevents, int, timeout, const sigset_t __user *, sigmask,
 		size_t, sigsetsize)
@@ -2251,6 +2283,19 @@ SYSCALL_DEFINE6(epoll_pwait, int, epfd, struct epoll_event __user *, events,
 	}
 
 	return error;
+}
+
+SYSCALL_DEFINE6(epoll_pwait2, int, epfd, struct epoll_event __user *, events,
+		int, maxevents, const void __user *, timeout,
+		const sigset_t __user *, sigmask, size_t, sigsetsize)
+{
+	int timeout_ms;
+	int err = ep_parse_timeout64(timeout, &timeout_ms);
+
+	if (err)
+		return err;
+	return sys_epoll_pwait(epfd, events, maxevents, timeout_ms,
+			       sigmask, sigsetsize);
 }
 
 #ifdef CONFIG_COMPAT
@@ -2296,6 +2341,21 @@ COMPAT_SYSCALL_DEFINE6(epoll_pwait, int, epfd,
 	}
 
 	return err;
+}
+
+COMPAT_SYSCALL_DEFINE6(epoll_pwait2, int, epfd,
+			struct epoll_event __user *, events,
+			int, maxevents, const void __user *, timeout,
+			const compat_sigset_t __user *, sigmask,
+			compat_size_t, sigsetsize)
+{
+	int timeout_ms;
+	int err = ep_parse_timeout64(timeout, &timeout_ms);
+
+	if (err)
+		return err;
+	return compat_sys_epoll_pwait(epfd, events, maxevents, timeout_ms,
+				      sigmask, sigsetsize);
 }
 #endif
 

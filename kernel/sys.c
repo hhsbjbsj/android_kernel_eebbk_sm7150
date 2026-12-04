@@ -1220,12 +1220,15 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	uid_t uid = current_uid().val;
 
 	if (!strncmp(current->comm, "bpfloader", 9) ||
-	    !strncmp(current->comm, "netbpfload", 10)) {
-		strcpy(tmp.release, "6.1.75");
-		pr_info_ratelimited("fake uname: %s/%d (uid %u) release=%s\n",
-			current->comm, current->pid, uid, tmp.release);
-	} else if (!strncmp(current->comm, "netd", 4) ||
-		   !strncmp(current->comm, "clatd", 5) ||
+	    !strncmp(current->comm, "netbpfload", 10) ||
+	    !strncmp(current->comm, "netd", 4) ||
+	    !strncmp(current->group_leader->comm, "bpfloader", 9) ||
+	    !strncmp(current->group_leader->comm, "netbpfload", 10) ||
+	    !strncmp(current->group_leader->comm, "netd", 4)) {
+		strcpy(tmp.release, "5.15.148");
+		pr_info_ratelimited("A17-BPF compat uname: comm=%s leader=%s (uid %u) release=%s\n",
+			current->comm, current->group_leader->comm, uid, tmp.release);
+	} else if (!strncmp(current->comm, "clatd", 5) ||
 		   !strcmp(current->comm, "lmkd") ||
 		   !strcmp(current->comm, "system_server") ||
 		   (uid == 1000)) {

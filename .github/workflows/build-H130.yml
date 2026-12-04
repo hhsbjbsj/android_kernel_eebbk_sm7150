@@ -187,6 +187,21 @@ jobs:
           grep -qx 'CONFIG_USB_CONFIGFS_SERIAL=y' out/.config
           grep -qx 'CONFIG_USB_F_SERIAL=y' out/.config
 
+          # 4. EROFS + LZ4 1.9.x + FUSE Passthrough + ZRAM Writeback (from SM6125/Nabu)
+          grep -qx 'CONFIG_EROFS_FS=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_XATTR=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_POSIX_ACL=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_SECURITY=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_ZIP=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_PCPU_KTHREAD=y' out/.config
+          grep -qx 'CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y' out/.config
+          grep -qx 'CONFIG_LZ4_DECOMPRESS=y' out/.config
+          grep -qx 'CONFIG_EXT4_FS=y' out/.config
+          grep -qx 'CONFIG_F2FS_FS=y' out/.config
+          grep -qx 'CONFIG_FUSE_FS=y' out/.config
+          grep -qx 'CONFIG_ZRAM_WRITEBACK=y' out/.config
+          grep -Fq 'LZ4_FAST_DEC_LOOP' lib/lz4/lz4_decompress.c
+
           "$READELF_BIN" -S out/vmlinux > out/artifacts/vmlinux-sections.txt
           "$NM_BIN" out/vmlinux > out/artifacts/vmlinux-nm.txt
           grep -Fq '.BTF' out/artifacts/vmlinux-sections.txt
@@ -197,11 +212,24 @@ jobs:
           grep -Eq '[[:space:]]susfs_is_priority_uid_filtered$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]ksu_handle_sys_reboot$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]ksu_handle_post_execveat_sucompat$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]erofs_fill_super$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]z_erofs_lz4_decompress$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]fuse_passthrough_open$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]fuse_passthrough_read_iter$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]backing_dev_store$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]sys_epoll_pwait2$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]bpf_sk_lookup_tcp$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]bpf_sk_lookup_udp$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]bpf_skc_lookup_tcp$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]bpf_sk_release$' out/artifacts/vmlinux-nm.txt
           rm -f out/artifacts/vmlinux-sections.txt out/artifacts/vmlinux-nm.txt
 
           grep -Fq 'BINDER_FREEZE' include/uapi/linux/android/binder.h
           grep -Fq 'BINDER_GET_FROZEN_INFO' include/uapi/linux/android/binder.h
           grep -Fq 'TF_UPDATE_TXN' include/uapi/linux/android/binder.h
+          grep -Fq '5.15.148' kernel/sys.c
+          grep -Fq 'gso_size;' include/uapi/linux/bpf.h
+          grep -Fq '1000000' kernel/bpf/verifier.c
 
           KSU_COMMIT_VAL="$(cat drivers/kernelsu/.resukisu_commit_full 2>/dev/null || echo unknown)"
           KSU_VERNAME_VAL="$(cat drivers/kernelsu/.resukisu_version_full 2>/dev/null || echo unknown)"
@@ -216,6 +244,11 @@ jobs:
           embedded_btf=enabled
           kprobes=enabled
           kpm=disabled
+          erofs_lz4_19x=enabled
+          fuse_passthrough=enabled
+          zram_writeback=enabled
+          epoll_pwait2_syscall=441
+          android17_bpf_compat_uname=5.15.148
           EOF
 
           export KSU_COMMIT_VAL KSU_VERNAME_VAL
@@ -228,7 +261,7 @@ jobs:
               "target_device": "EEBBK S6 / P20H130 (sm7150)",
               "kernel_version": "4.14.357",
               "linux_version_code": 265983,
-              "reference_baseline": "android_kernel_oppo_sm6125-resukisu-final@f3b4ee6a48a03a67ece3b6699d3e07b4f278dca8 (Run 152)",
+              "reference_baseline": "android_kernel_oppo_sm6125-resukisu-final@e99f90b63 (Run 152 + EROFS/LZ4 1.9.x + FUSE Passthrough + ZRAM_WRITEBACK + epoll_pwait2 + A17 BPF 5.15)",
               "bakasu_commit": os.environ.get("KSU_COMMIT_VAL", "unknown"),
               "bakasu_version": os.environ.get("KSU_VERNAME_VAL", "unknown"),
               "susfs_version": "v2.3.0",
@@ -242,6 +275,11 @@ jobs:
                   "BINDER_FREEZE_AND_419_STABILITY": True,
                   "DROIDSPACES_CONTAINER_NETWORKING": True,
                   "SELINUX_BOOT_PERMISSIVE": True,
+                  "EROFS_FS_AND_LZ4_19X": True,
+                  "FUSE_PASSTHROUGH": True,
+                  "ZRAM_WRITEBACK": True,
+                  "EPOLL_PWAIT2_SYSCALL_441": True,
+                  "ANDROID_17_BPF_515_COMPAT": True,
               },
           }
           Path("out/artifacts/source-final-manifest.json").write_text(
