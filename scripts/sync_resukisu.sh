@@ -526,6 +526,20 @@ if thr_p.exists():
     thr_p.write_text(ts, encoding="utf-8")
     print("  - Updated manager/throne_tracker.c: wired susfs_parse_priority_app_strings & guarded SUSFS 2.4 susfs_parse_sus_path_app_strings")
 
+sepol_p = dest / "selinux" / "sepolicy.c"
+if sepol_p.exists():
+    sp = sepol_p.read_text(encoding="utf-8")
+    sp_new = sp.replace(
+        "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);",
+        "static inline int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed) { return 0; }",
+    ).replace(
+        "extern int susfs_add_sus_type(const char *secctx, u32 type_value);",
+        "static inline int susfs_add_sus_type(const char *secctx, u32 type_value) { return 0; }",
+    )
+    if sp_new != sp:
+        sepol_p.write_text(sp_new, encoding="utf-8")
+        print("  - Updated selinux/sepolicy.c: stubbed SUSFS 2.4 avd/type hooks for SUSFS 2.3.0")
+
 # 9. 4.14 Kbuild code_generation compatibility (syscall_no.mk & preinit_runner.mk)
 sysno_mk = dest / "tools" / "code_generation" / "syscall_no" / "syscall_no.mk"
 if sysno_mk.exists():
