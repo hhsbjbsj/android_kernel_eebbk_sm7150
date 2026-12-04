@@ -433,7 +433,7 @@ if sc_path.exists():
         sc_path.write_text(sc, encoding="utf-8")
         print("  - Updated supercall/supercall.c: relaxed O_CLOEXEC on ksu_install_fd")
 
-# 8. SUSFS 2.3.0 priority_uid_filter wiring in dispatch.c, pkg_observer.c, throne_tracker.c
+# 8. SUSFS 2.3.0 priority_uid_filter wiring & SUSFS 2.4 sus_path_uid_filter compat guards
 disp_p = dest / "supercall" / "dispatch.c"
 if disp_p.exists():
     ds = disp_p.read_text(encoding="utf-8")
@@ -443,6 +443,23 @@ if disp_p.exists():
             "#include <linux/susfs_def.h>\n#include <linux/susfs.h>",
             1,
         )
+    # Guard SUSFS 2.4 CMD_SUSFS_SET_SUS_PATH_UID_FILTER when kernel has SUSFS 2.3.0
+    sus_path_uid_case = (
+        "    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER: {\n"
+        "        susfs_set_sus_path_uid_filter(arg);\n"
+        "        return 0;\n"
+        "    }\n"
+    )
+    if sus_path_uid_case in ds and "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in ds:
+        ds = ds.replace(
+            sus_path_uid_case,
+            "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER\n"
+            + sus_path_uid_case
+            + "#endif\n",
+            1,
+        )
+    # Map upstream CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER guard to CONFIG_KSU_SUSFS on 4.14 SUSFS 2.3.0
+    ds = ds.replace("#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER", "#ifdef CONFIG_KSU_SUSFS")
     if "CMD_SUSFS_SET_PRIORITY_UID_FILTER" not in ds:
         anchor = "    case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING: {\n"
         block = (
@@ -455,7 +472,7 @@ if disp_p.exists():
             raise SystemExit("[FATAL] Missing CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING anchor in dispatch.c")
         ds = ds.replace(anchor, block + anchor, 1)
     disp_p.write_text(ds, encoding="utf-8")
-    print("  - Updated supercall/dispatch.c: wired CMD_SUSFS_SET_PRIORITY_UID_FILTER")
+    print("  - Updated supercall/dispatch.c: wired CMD_SUSFS_SET_PRIORITY_UID_FILTER & guarded SUSFS 2.4 CMD_SUSFS_SET_SUS_PATH_UID_FILTER")
 
 pkg_p = dest / "manager" / "pkg_observer.c"
 if pkg_p.exists():
@@ -480,6 +497,18 @@ if pkg_p.exists():
 thr_p = dest / "manager" / "throne_tracker.c"
 if thr_p.exists():
     ts = thr_p.read_text(encoding="utf-8")
+    # Map upstream CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER guard to CONFIG_KSU_SUSFS on 4.14 SUSFS 2.3.0
+    ts = ts.replace("#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER", "#ifdef CONFIG_KSU_SUSFS")
+    # Guard SUSFS 2.4 susfs_parse_sus_path_app_strings() when kernel has SUSFS 2.3.0
+    sus_path_parse = "    susfs_parse_sus_path_app_strings();\n"
+    if sus_path_parse in ts and "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in ts:
+        ts = ts.replace(
+            sus_path_parse,
+            "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER\n"
+            + sus_path_parse
+            + "#endif\n",
+            1,
+        )
     if "susfs_parse_priority_app_strings" not in ts:
         if "#include <linux/susfs.h>" not in ts:
             ts = ts.replace(
@@ -494,8 +523,8 @@ if thr_p.exists():
                 anchor + "#ifdef CONFIG_KSU_SUSFS\n    susfs_parse_priority_app_strings();\n#endif\n",
                 1,
             )
-            thr_p.write_text(ts, encoding="utf-8")
-            print("  - Updated manager/throne_tracker.c: added susfs_parse_priority_app_strings")
+    thr_p.write_text(ts, encoding="utf-8")
+    print("  - Updated manager/throne_tracker.c: wired susfs_parse_priority_app_strings & guarded SUSFS 2.4 susfs_parse_sus_path_app_strings")
 
 # 9. 4.14 Kbuild code_generation compatibility (syscall_no.mk & preinit_runner.mk)
 sysno_mk = dest / "tools" / "code_generation" / "syscall_no" / "syscall_no.mk"
