@@ -15438,36 +15438,6 @@ void hdd_init_start_completion(void)
 static int hdd_driver_load(void);
 static DEFINE_MUTEX(hdd_load_mutex);
 
-#ifdef MSM_PLATFORM
-static void wlan_hdd_modem_powerup_work_fn(struct work_struct *work)
-{
-	mutex_lock(&hdd_load_mutex);
-	if (!hdd_loaded) {
-		pr_info("wlan: Modem powered up, auto-loading HDD driver\n");
-		if (hdd_driver_load())
-			pr_err("wlan: Failed to auto-load HDD driver\n");
-	}
-	mutex_unlock(&hdd_load_mutex);
-}
-
-static DECLARE_DELAYED_WORK(wlan_hdd_modem_powerup_work,
-			    wlan_hdd_modem_powerup_work_fn);
-
-static int wlan_hdd_modem_ssr_nb_cb(struct notifier_block *nb,
-				    unsigned long code, void *data)
-{
-	if (code == SUBSYS_AFTER_POWERUP && !hdd_loaded)
-		schedule_delayed_work(&wlan_hdd_modem_powerup_work,
-				      msecs_to_jiffies(2000));
-	return NOTIFY_OK;
-}
-
-static struct notifier_block wlan_hdd_modem_ssr_nb = {
-	.notifier_call = wlan_hdd_modem_ssr_nb_cb,
-};
-static void *wlan_hdd_modem_notif_handle;
-#endif
-
 static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 						const char __user *user_buf,
 						size_t count,
@@ -16521,13 +16491,6 @@ static int hdd_module_init(void)
 	if (ret)
 		pr_err("wlan_hdd_state_create:%x\n", ret);
 
-#ifdef MSM_PLATFORM
-	wlan_hdd_modem_notif_handle =
-		subsys_notif_register_notifier("modem", &wlan_hdd_modem_ssr_nb);
-	if (IS_ERR_OR_NULL(wlan_hdd_modem_notif_handle))
-		wlan_hdd_modem_notif_handle = NULL;
-#endif
-
 	return ret;
 }
 
@@ -16542,14 +16505,6 @@ static int hdd_module_init(void)
  */
 static void __exit hdd_module_exit(void)
 {
-#ifdef MSM_PLATFORM
-	if (wlan_hdd_modem_notif_handle) {
-		subsys_notif_unregister_notifier(wlan_hdd_modem_notif_handle,
-						 &wlan_hdd_modem_ssr_nb);
-		wlan_hdd_modem_notif_handle = NULL;
-	}
-	cancel_delayed_work_sync(&wlan_hdd_modem_powerup_work);
-#endif
 	hdd_driver_unload();
 }
 

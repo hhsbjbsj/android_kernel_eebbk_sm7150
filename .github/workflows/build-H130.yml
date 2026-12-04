@@ -160,9 +160,9 @@ jobs:
           ! grep -q '^CONFIG_KPM=y$' out/.config
 
           # Verify KERNEL-REQUESTS.md requirements:
-          # 1. WiFi icnss legacy mode (no QMI wait)
+          # 1. WiFi WCN3990 ICNSS + QMI handshake (required on SM7150 Android / GSI)
           grep -qx 'CONFIG_ICNSS=y' out/.config
-          ! grep -q '^CONFIG_ICNSS_QMI=y$' out/.config
+          grep -qx 'CONFIG_ICNSS_QMI=y' out/.config
           grep -qx 'CONFIG_QCA_CLD_WLAN=y' out/.config
           grep -qx 'CONFIG_QCOM_QMI_HELPERS=y' out/.config
           grep -qx 'CONFIG_QRTR=y' out/.config
@@ -233,6 +233,8 @@ jobs:
           grep -Eq '[[:space:]]bpf_sk_release$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]tg_set_cfs_quota$' out/artifacts/vmlinux-nm.txt
           grep -Eq '[[:space:]]macvlan_common_newlink$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]icnss_send_wlan_enable_to_fw$' out/artifacts/vmlinux-nm.txt
+          grep -Eq '[[:space:]]wlfw_wlan_mode_send_sync_msg$' out/artifacts/vmlinux-nm.txt
           rm -f out/artifacts/vmlinux-sections.txt out/artifacts/vmlinux-nm.txt
 
           grep -Fq '#define SUSFS_VERSION "v2.4.0-sm7150"' include/linux/susfs.h
