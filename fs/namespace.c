@@ -3851,10 +3851,10 @@ int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt) {
 struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
 	struct mount *mnt = real_mount(vfsmnt);
 
-	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID) {
-		mntget(&mnt->mnt);
-		dget(mnt->mnt.mnt_root);
-		return &mnt->mnt;
+	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID && !IS_ERR_OR_NULL(vfsmnt->mnt_root)) {
+		mntget(vfsmnt);
+		dget(vfsmnt->mnt_root);
+		return vfsmnt;
 	}
 
 	lock_mount_hash();

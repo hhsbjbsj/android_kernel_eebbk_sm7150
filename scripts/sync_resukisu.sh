@@ -63,8 +63,8 @@ echo "$KSU_VERNAME" > "$DEST_DIR/.resukisu_version_full"
 # 4. Patch Makefile
 echo 'include $(srctree)/$(src)/Kbuild' > "$DEST_DIR/Makefile"
 
-# 5. Adapt ReSukiSU / BakaSU for Linux 4.14 + SUSFS 2.3.0 + Run 152 parity
-echo "[+] Applying Linux 4.14 + SUSFS 2.3.0 + Manager Handshake adaptations..."
+# 5. Adapt ReSukiSU / BakaSU main for Linux 4.14 + SUSFS 2.4.0 + Run 152 parity
+echo "[+] Applying Linux 4.14 + SUSFS 2.4.0 + Manager Handshake adaptations..."
 export DEST_DIR KSU_COUNT KSU_VERCODE KSU_TAG KSU_COMMIT
 PYTHON_BIN=""
 for cand in python3 python; do
@@ -420,20 +420,9 @@ if apk_sign_c_path.exists():
     apk_sign_c_path.write_text(apk_sign_c, encoding="utf-8")
     print("  - Updated manager/apk_sign.c: unconditional 0x039a + 0x38b & multi-manager table enabled")
 
-# 7. supercall/supercall.c: relax O_CLOEXEC on ksu_install_fd (Run 152 run29 parity)
-sc_path = dest / "supercall" / "supercall.c"
-if sc_path.exists():
-    sc = sc_path.read_text(encoding="utf-8")
-    if "ksu_install_fd_with_permissions(O_CLOEXEC, 0)" in sc:
-        sc = sc.replace(
-            "ksu_install_fd_with_permissions(O_CLOEXEC, 0)",
-            "ksu_install_fd_with_permissions(0, 0)",
-            1,
-        )
-        sc_path.write_text(sc, encoding="utf-8")
-        print("  - Updated supercall/supercall.c: relaxed O_CLOEXEC on ksu_install_fd")
+# 7. Preserve upstream BakaSU supercall descriptor flags (O_CLOEXEC policy intact, Run 152 parity)
 
-# 8. SUSFS 2.3.0 priority_uid_filter wiring & SUSFS 2.4 sus_path_uid_filter compat guards
+# 8. SUSFS 2.4.0 native wiring & selinux_hide gate
 disp_p = dest / "supercall" / "dispatch.c"
 if disp_p.exists():
     ds = disp_p.read_text(encoding="utf-8")
@@ -443,23 +432,8 @@ if disp_p.exists():
             "#include <linux/susfs_def.h>\n#include <linux/susfs.h>",
             1,
         )
-    # Guard SUSFS 2.4 CMD_SUSFS_SET_SUS_PATH_UID_FILTER when kernel has SUSFS 2.3.0
-    sus_path_uid_case = (
-        "    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER: {\n"
-        "        susfs_set_sus_path_uid_filter(arg);\n"
-        "        return 0;\n"
-        "    }\n"
-    )
-    if sus_path_uid_case in ds and "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in ds:
-        ds = ds.replace(
-            sus_path_uid_case,
-            "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER\n"
-            + sus_path_uid_case
-            + "#endif\n",
-            1,
-        )
-    # Map upstream CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER guard to CONFIG_KSU_SUSFS on 4.14 SUSFS 2.3.0
-    ds = ds.replace("#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER", "#ifdef CONFIG_KSU_SUSFS")
+    if "CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in ds:
+        raise SystemExit("[FATAL] Upstream BakaSU dispatch.c missing CMD_SUSFS_SET_SUS_PATH_UID_FILTER")
     if "CMD_SUSFS_SET_PRIORITY_UID_FILTER" not in ds:
         anchor = "    case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING: {\n"
         block = (
@@ -472,75 +446,47 @@ if disp_p.exists():
             raise SystemExit("[FATAL] Missing CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING anchor in dispatch.c")
         ds = ds.replace(anchor, block + anchor, 1)
     disp_p.write_text(ds, encoding="utf-8")
-    print("  - Updated supercall/dispatch.c: wired CMD_SUSFS_SET_PRIORITY_UID_FILTER & guarded SUSFS 2.4 CMD_SUSFS_SET_SUS_PATH_UID_FILTER")
-
-pkg_p = dest / "manager" / "pkg_observer.c"
-if pkg_p.exists():
-    ps = pkg_p.read_text(encoding="utf-8")
-    if "susfs_parse_priority_app_strings" not in ps:
-        if "#include <linux/susfs.h>" not in ps:
-            ps = ps.replace(
-                "#include <linux/version.h>",
-                "#include <linux/version.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif",
-                1,
-            )
-        anchor = "static void ksu_defer_track_throne(void)\n{\n    struct callback_head *cb;\n"
-        if anchor in ps:
-            ps = ps.replace(
-                anchor,
-                anchor + "\n#ifdef CONFIG_KSU_SUSFS\n    susfs_parse_priority_app_strings();\n#endif\n",
-                1,
-            )
-            pkg_p.write_text(ps, encoding="utf-8")
-            print("  - Updated manager/pkg_observer.c: added susfs_parse_priority_app_strings")
-
-thr_p = dest / "manager" / "throne_tracker.c"
-if thr_p.exists():
-    ts = thr_p.read_text(encoding="utf-8")
-    # Map upstream CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER guard to CONFIG_KSU_SUSFS on 4.14 SUSFS 2.3.0
-    ts = ts.replace("#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER", "#ifdef CONFIG_KSU_SUSFS")
-    # Guard SUSFS 2.4 susfs_parse_sus_path_app_strings() when kernel has SUSFS 2.3.0
-    sus_path_parse = "    susfs_parse_sus_path_app_strings();\n"
-    if sus_path_parse in ts and "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in ts:
-        ts = ts.replace(
-            sus_path_parse,
-            "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER\n"
-            + sus_path_parse
-            + "#endif\n",
-            1,
-        )
-    if "susfs_parse_priority_app_strings" not in ts:
-        if "#include <linux/susfs.h>" not in ts:
-            ts = ts.replace(
-                "#include <linux/version.h>",
-                "#include <linux/version.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif",
-                1,
-            )
-        anchor = "void track_throne(unsigned int flags)\n{\n"
-        if anchor in ts:
-            ts = ts.replace(
-                anchor,
-                anchor + "#ifdef CONFIG_KSU_SUSFS\n    susfs_parse_priority_app_strings();\n#endif\n",
-                1,
-            )
-    thr_p.write_text(ts, encoding="utf-8")
-    print("  - Updated manager/throne_tracker.c: wired susfs_parse_priority_app_strings & guarded SUSFS 2.4 susfs_parse_sus_path_app_strings")
+    print("  - Verified supercall/dispatch.c: SUSFS 2.4.0 CMD_SUSFS_SET_SUS_PATH_UID_FILTER & CMD_SUSFS_SET_PRIORITY_UID_FILTER active")
 
 sepol_p = dest / "selinux" / "sepolicy.c"
 if sepol_p.exists():
     sp = sepol_p.read_text(encoding="utf-8")
-    sp_new = sp.replace(
-        "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);",
-        "static inline int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed) { return 0; }",
-    ).replace(
-        "extern int susfs_add_sus_type(const char *secctx, u32 type_value);",
-        "static inline int susfs_add_sus_type(const char *secctx, u32 type_value) { return 0; }",
-    )
-    if sp_new != sp:
-        sepol_p.write_text(sp_new, encoding="utf-8")
-        print("  - Updated selinux/sepolicy.c: stubbed SUSFS 2.4 avd/type hooks for SUSFS 2.3.0")
+    sp_orig = sp
+    for old_sp, new_sp in [
+        (
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
+            "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS",
+            "#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n"
+            "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
+            "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
+            "#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)",
+        ),
+        (
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "        susfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS",
+            "#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n"
+            "        susfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
+            "#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)",
+        ),
+        (
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "    susfs_add_sus_type(type_name, type->value);\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS",
+            "#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n"
+            "    susfs_add_sus_type(type_name, type->value);\n"
+            "#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)",
+        ),
+    ]:
+        if old_sp in sp:
+            sp = sp.replace(old_sp, new_sp, 1)
+    if sp != sp_orig:
+        sepol_p.write_text(sp, encoding="utf-8")
+        print("  - Updated selinux/sepolicy.c: gated SUSFS selinux_hide hooks behind KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE")
 
-# 9. 4.14 Kbuild code_generation compatibility (syscall_no.mk & preinit_runner.mk)
+# 9. 4.14 Kbuild code_generation compatibility (syscall_no.mk & disable unconnected preinit runner via upstream stubs)
 sysno_mk = dest / "tools" / "code_generation" / "syscall_no" / "syscall_no.mk"
 if sysno_mk.exists():
     smk = sysno_mk.read_text(encoding="utf-8")
@@ -564,36 +510,18 @@ if preinit_h.exists():
         preinit_h.write_text(ph_new, encoding="utf-8")
         print("  - Updated preinit/preinit.h: fixed void stub return")
 
-preinit_mk = dest / "tools" / "code_generation" / "preinit_runner" / "preinit_runner.mk"
-if preinit_mk.exists():
-    pmk = preinit_mk.read_text(encoding="utf-8")
-    # Fix 4.14 arm64 cross-target flags and disable preinit runner when 4.14 SUSFS fs/exec.c lacks ksu_setup_preinit_file
-    patched_pmk = """# Linux 4.14 compatibility: only build preinit runner if SUSFS fs/exec.c actually hooks ksu_setup_preinit_file
-KSU_HAS_PREINIT_HOOK := 1
-ifdef CONFIG_KSU_SUSFS
-ifneq ($(shell grep -q "ksu_setup_preinit_file" $(srctree)/fs/exec.c 2>/dev/null; echo $$?),0)
-KSU_HAS_PREINIT_HOOK := 0
-endif
-endif
-
-ifeq ($(KSU_HAS_PREINIT_HOOK),0)
-$(info -- $(REPO_NAME): 4.14 SUSFS without ksu_setup_preinit_file hook, preinit disabled cleanly)
-ccflags-y += -DKSU_NO_PREINIT
-else
-ifeq ($(CLANG_FLAGS),)
-ifeq ($(ARCH),arm64)
-CLANG_FLAGS := --target=aarch64-linux-gnu
-endif
-endif
-""" + pmk.replace(
-        "$(shell $(CC) -print-file-name=include)",
-        "$(shell $(filter-out ccache,$(CC)) -print-file-name=include)",
-    ).replace(
-        "targets += preinit/runner.elf",
-        "targets += preinit/runner.elf\nalways += preinit/runner.elf\nalways-y += preinit/runner.elf",
-    ) + "\nendif\n"
-    preinit_mk.write_text(patched_pmk, encoding="utf-8")
-    print("  - Updated preinit_runner.mk: added 4.14 SUSFS preinit guard & arm64 CLANG_FLAGS fix")
+codegen_mk = dest / "tools" / "code_generation" / "code_generation.mk"
+if codegen_mk.exists():
+    cg = codegen_mk.read_text(encoding="utf-8")
+    runner_inc = "include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk\n"
+    disabled_preinit = (
+        "# Legacy 4.14 SUSFS exec hooks do not hand off PID 1 to preinit runner.\n"
+        "# Use upstream KSU_NO_PREINIT stubs and omit preinit_runner build cleanly.\n"
+        "ccflags-y += -DKSU_NO_PREINIT\n"
+    )
+    if runner_inc in cg:
+        codegen_mk.write_text(cg.replace(runner_inc, disabled_preinit, 1), encoding="utf-8")
+        print("  - Updated code_generation.mk: disabled preinit runner cleanly via upstream KSU_NO_PREINIT stubs")
 PY
 
 # 6. Pre-generate compat/syscall_no.h on Linux hosts so parallel 4.14 Kbuild never races
@@ -612,4 +540,4 @@ if [ -f "$DEST_DIR/tools/code_generation/syscall_no/syscall_no.c" ] && command -
     echo "  - Pre-generated compat/syscall_no.h"
 fi
 
-echo "[PASS] ReSukiSU successfully synchronized and adapted for Linux 4.14.357 + SUSFS 2.3.0."
+echo "[PASS] BakaSU main successfully synchronized and adapted for Linux 4.14.357 + SUSFS 2.4.0."
